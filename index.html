@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Markdown Search PoC v0.1</title>
+<style>
+:root{font-family:system-ui,-apple-system,sans-serif;color-scheme:light dark}body{max-width:1050px;margin:0 auto;padding:24px;line-height:1.6}h1{font-size:1.65rem}.panel{border:1px solid #9996;border-radius:12px;padding:18px;margin:14px 0}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}input[type=search]{flex:1;min-width:180px;font:inherit;padding:9px}button,.pick{font:inherit;padding:9px 15px;border-radius:8px;border:1px solid #888;cursor:pointer;background:Canvas;color:CanvasText}button:hover,.pick:hover{background:ButtonFace}button:focus-visible,input:focus-visible{outline:3px solid #3786e8}#folder{position:absolute;width:1px;height:1px;opacity:0}#results{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr));gap:12px}.card{border:1px solid #9997;border-radius:12px;padding:16px;overflow-wrap:anywhere}.card h3{margin:0 0 4px}.path{font-size:.85rem;opacity:.8}.memo{border-left:3px solid #5689db;padding-left:10px;white-space:pre-wrap;overflow-wrap:anywhere}mark{background:#ffe17b;color:#171717}dialog{width:min(900px,94vw);max-height:85vh;border:1px solid #888;border-radius:12px;background:Canvas;color:CanvasText}dialog::backdrop{background:#0009}.dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.body-text{max-height:65vh;overflow:auto;border-top:1px solid #9996;padding-top:12px}.line{white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,monospace;tab-size:4}.line.hit{background:rgba(255,205,40,.13)}.muted{opacity:.75}#status{white-space:pre-wrap}
+</style>
+</head>
+<body>
+<h1>Markdown全文検索 <small class="muted">PoC v0.1</small></h1>
+<section class="panel"><div class="row"><label for="folder" class="pick" tabindex="0" id="pickLabel">プロジェクトフォルダを選択</label><input id="folder" type="file" webkitdirectory directory multiple accept=".md"><span id="loaded" aria-live="polite">未読み込み</span></div><p class="muted">Doc/（配下を再帰検索）と Dic/（直下のみ）を含む親フォルダを選んでください。更新後は同じフォルダを再選択してください。</p></section>
+<form id="searchForm" class="panel row"><input id="query" type="search" placeholder="検索語を入力（例：コンピュータ）" aria-label="検索語"><button type="submit">検索</button></form>
+<p id="status" role="status" aria-live="polite">フォルダを選択してください。</p><section id="results" aria-label="検索結果"></section>
+<dialog id="viewer" aria-labelledby="viewerTitle"><div class="dialog-head"><div><h2 id="viewerTitle"></h2><div id="viewerPath" class="path"></div></div><button id="closeViewer" type="button">閉じる</button></div><div id="viewerBody" class="body-text"></div></dialog>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const normalize=s=>s.normalize('NFKC').toLowerCase();
+let docs=[],dictionaries=[],lastTerms=[];
+const isMd=name=>name.toLowerCase().endsWith('.md');
+const linesOf=text=>text.replace(/\r\n?/g,'\n').split('\n');
+function splitPath(file){const p=file.webkitRelativePath.replaceAll('\\','/').split('/');return p.slice(1);}
+function extractFiles(files){const documents=[],dictionaryFiles=[];for(const file of files){if(!isMd(file.name))continue;const parts=splitPath(file);if(parts[0]==='Doc'&&parts.length>=2)documents.push({file,path:parts.join('/')});else if(parts[0]==='Dic'&&parts.length===2)dictionaryFiles.push({file,path:parts.join('/')});}return {documents,dictionaryFiles};}
+$('pickLabel').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('folder').click();}});
+$('folder').addEventListener('change',async e=>{
+ const files=Array.from(e.target.files||[]);if(!files.length)return;
+ const {documents,dictionaryFiles}=extractFiles(files);
+ $('status').textContent='ファイルを読み込み中…';$('results').replaceChildren();$('loaded').textContent='読み込み中';
+ try{
+  const read=async ({file,path})=>({path,name:file.name,text:await file.text()});
+  const [newDocs,newDic]=await Promise.all([Promise.all(documents.map(read)),Promise.all(dictionaryFiles.map(read))]);
+  docs=newDocs.map(d=>({...d,lines:linesOf(d.text)}));
+  dictionaries=newDic.map(d=>({path:d.path,words:[...new Map(linesOf(d.text).map(s=>s.trim()).filter(Boolean).map(s=>[normalize(s),s])).values()]}));
+  lastTerms=[];$('loaded').textContent=`Doc ${docs.length}件 / Dic ${dictionaries.length}件`;
+  $('status').textContent=docs.length?`読み込み完了。検索語を入力してください。${dictionaries.length===0?'（Dic辞書は0件です）':''}`:'Doc/ 内にMarkdownが見つかりません。選択した親フォルダを確認してください。';
+ }catch(err){docs=[];dictionaries=[];$('loaded').textContent='読み込み失敗';$('status').textContent='読み込みに失敗しました: '+err.message;}
+ e.target.value='';
+});
+function expandSynonyms(query){const key=normalize(query);const map=new Map([[key,query]]);for(const dic of dictionaries){if(dic.words.some(w=>normalize(w)===key)){for(const word of dic.words)map.set(normalize(word),word);}}return [...map.keys()].filter(Boolean);}
+function findMatches(doc,terms){const matches=[];doc.lines.forEach((line,index)=>{const n=normalize(line);if(terms.some(term=>n.includes(term)))matches.push(index);});return matches;}
+function searchSingleTerm(query){const terms=expandSynonyms(query);const results=[];for(const doc of docs){const matches=findMatches(doc,terms);if(matches.length)results.push({doc,matches});}results.sort((a,b)=>b.matches.length-a.matches.length||a.doc.path.localeCompare(b.doc.path,'ja'));return {results,terms};}
+function highlight(node,text,terms){const norm=normalize(text);const spans=[];for(const term of terms){let pos=0;while(pos<norm.length){const at=norm.indexOf(term,pos);if(at<0)break;spans.push([at,at+term.length]);pos=at+Math.max(term.length,1);}}if(!spans.length){node.textContent=text;return;}
+ // NFKC can change character lengths; map normalized offsets back to original UTF-16 offsets.
+ const offsets=[0];let normalized='';for(let i=0;i<text.length;){const cp=text.codePointAt(i);const ch=String.fromCodePoint(cp);const start=i;i+=ch.length;const converted=normalize(ch);normalized+=converted;for(let k=0;k<converted.length;k++)offsets.push(k===converted.length-1?i:start);}
+ if(normalized!==norm){node.textContent=text;return;}
+ spans.sort((a,b)=>a[0]-b[0]||b[1]-a[1]);const merged=[];for(const [a,b] of spans){if(!merged.length||a>merged[merged.length-1][1])merged.push([a,b]);else merged[merged.length-1][1]=Math.max(b,merged[merged.length-1][1]);}
+ let end=0;for(const [a,b] of merged){const left=offsets[Math.min(a,offsets.length-1)],right=offsets[Math.min(b,offsets.length-1)];if(left>end)node.append(document.createTextNode(text.slice(end,left)));if(right>end){const mark=document.createElement('mark');mark.textContent=text.slice(Math.max(left,end),right);node.append(mark);end=right;}}node.append(document.createTextNode(text.slice(end)));
+}
+function showViewer(result){$('viewerTitle').textContent=result.doc.name;$('viewerPath').textContent=result.doc.path;const body=$('viewerBody');body.replaceChildren();const hits=new Set(result.matches);let first=null;result.doc.lines.forEach((line,index)=>{const el=document.createElement('div');el.className='line'+(hits.has(index)?' hit':'');if(hits.has(index)){highlight(el,line,lastTerms);if(first===null)first=el;}else el.textContent=line||'\u00a0';body.append(el);});$('viewer').showModal();body.scrollTop=0;if(first)first.scrollIntoView({block:'center'});}
+$('closeViewer').addEventListener('click',()=>$('viewer').close());
+$('viewer').addEventListener('click',e=>{if(e.target===$('viewer'))$('viewer').close();});
+$('searchForm').addEventListener('submit',e=>{e.preventDefault();const query=$('query').value.trim();const area=$('results');area.replaceChildren();if(!docs.length){$('status').textContent='先にプロジェクトフォルダを読み込んでください。';return;}if(!query){$('status').textContent='検索語を入力してください。';return;}
+ const {results,terms}=searchSingleTerm(query);lastTerms=terms;$('status').textContent=`${results.length}ファイルが一致 / 展開した検索語 ${terms.length}件（${[...new Set(terms)].join('、')}）`;
+ for(const result of results){const card=document.createElement('article');card.className='card';const title=document.createElement('h3');title.textContent=result.doc.name;const path=document.createElement('div');path.className='path';path.textContent=result.doc.path;const memo=document.createElement('p');memo.className='memo';const firstLine=result.doc.lines[result.matches[0]].trim();const snippet=Array.from(firstLine).slice(0,100).join('')+(Array.from(firstLine).length>100?'…':'');highlight(memo,snippet,terms);const count=document.createElement('p');count.textContent=`一致 ${result.matches.length}行`;const open=document.createElement('button');open.type='button';open.textContent='本文を表示';open.addEventListener('click',()=>showViewer(result));card.append(title,path,memo,count,open);area.append(card);}
+});
+</script>
+</body></html>
